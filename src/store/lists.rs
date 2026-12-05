@@ -1,4 +1,4 @@
-//! List operations: create, list, update, delete.
+//! List operations: create, list, update, archive, delete.
 
 use super::refs::{NameOrId, summarize};
 use super::{NOW, clean_instructions, clean_name};
@@ -12,6 +12,7 @@ pub struct ListRow {
     pub id: i64,
     pub name: String,
     pub instructions: Option<String>,
+    pub archived: bool,
 }
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ListRow> {
@@ -19,13 +20,14 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ListRow> {
         id: r.get(0)?,
         name: r.get(1)?,
         instructions: r.get(2)?,
+        archived: r.get(3)?,
     })
 }
 
 fn by_id(conn: &Connection, id: i64) -> Result<Option<ListRow>> {
     Ok(conn
         .query_row(
-            "SELECT id, name, instructions FROM list WHERE id = ?1",
+            "SELECT id, name, instructions, archived_at IS NOT NULL FROM list WHERE id = ?1",
             [id],
             row,
         )
@@ -35,7 +37,7 @@ fn by_id(conn: &Connection, id: i64) -> Result<Option<ListRow>> {
 fn by_name(conn: &Connection, name: &str) -> Result<Option<ListRow>> {
     Ok(conn
         .query_row(
-            "SELECT id, name, instructions FROM list WHERE name = ?1 COLLATE NOCASE",
+            "SELECT id, name, instructions, archived_at IS NOT NULL FROM list WHERE name = ?1 COLLATE NOCASE",
             [name],
             row,
         )
@@ -69,7 +71,8 @@ fn not_found(conn: &Connection, r: &NameOrId) -> Result<ToolError> {
         NameOrId::Id(id) => format!("No list with id {id}."),
         NameOrId::Name(name) => format!("No list named '{}'.", name.trim()),
     };
-    let mut stmt = conn.prepare("SELECT name FROM list ORDER BY id LIMIT 21")?;
+    let mut stmt =
+        conn.prepare("SELECT name FROM list WHERE archived_at IS NULL ORDER BY id LIMIT 21")?;
     let names: Vec<String> = stmt
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
@@ -95,8 +98,13 @@ pub fn create(conn: &mut Connection, name: &str, instructions: Option<&str>) -> 
     let name = clean_name(name, "list")?;
     let instructions = clean_instructions(instructions)?;
     if let Some(existing) = by_name(conn, &name)? {
+        let hint = if existing.archived {
+            " It is archived: use unarchive_list to bring it back, or pick another name."
+        } else {
+            ""
+        };
         return Err(ToolError::new(format!(
-            "A list named '{}' already exists (id {}).",
+            "A list named '{}' already exists (id {}).{hint}",
             existing.name, existing.id
         )));
     }
@@ -109,10 +117,16 @@ pub fn create(conn: &mut Connection, name: &str, instructions: Option<&str>) -> 
         id,
         name,
         instructions,
+        archived: false,
     }))
 }
 
-pub fn list(conn: &Connection, cursor: Option<&str>, limit: Option<u32>) -> Result<Value> {
+pub fn list(
+    conn: &Connection,
+    cursor: Option<&str>,
+    limit: Option<u32>,
+    include_archived: bool,
+) -> Result<Value> {
     let limit = page::limit(limit);
     let after = match cursor {
         Some(c) => page::parse_id(page::decode(c, 1)?[0])?,
@@ -122,22 +136,25 @@ pub fn list(conn: &Connection, cursor: Option<&str>, limit: Option<u32>) -> Resu
         "SELECT l.id, l.name, l.instructions IS NOT NULL,
                 (SELECT COUNT(*) FROM item i
                   WHERE i.list_id = l.id AND i.status IN ('todo', 'doing')),
-                (SELECT COUNT(*) FROM item i WHERE i.list_id = l.id)
-           FROM list l WHERE l.id > ?1 ORDER BY l.id LIMIT ?2",
+                (SELECT COUNT(*) FROM item i WHERE i.list_id = l.id),
+                l.archived_at IS NOT NULL
+           FROM list l WHERE l.id > ?1 AND (?3 OR l.archived_at IS NULL)
+          ORDER BY l.id LIMIT ?2",
     )?;
     let mut rows: Vec<(i64, Value)> = stmt
-        .query_map(params![after, limit + 1], |r| {
+        .query_map(params![after, limit + 1, include_archived], |r| {
             let id: i64 = r.get(0)?;
-            Ok((
-                id,
-                json!({
+            let mut v = json!({
                     "id": id,
                     "name": r.get::<_, String>(1)?,
                     "has_instructions": r.get::<_, bool>(2)?,
                     "open_items": r.get::<_, i64>(3)?,
                     "total_items": r.get::<_, i64>(4)?,
-                }),
-            ))
+            });
+            if r.get::<_, bool>(5)? {
+                v["archived"] = json!(true);
+            }
+            Ok((id, v))
         })?
         .collect::<rusqlite::Result<_>>()?;
     let has_more = rows.len() as i64 > limit;
@@ -146,7 +163,11 @@ pub fn list(conn: &Connection, cursor: Option<&str>, limit: Option<u32>) -> Resu
         (true, Some((id, _))) => Some(page::encode(&[id.to_string()])),
         _ => None,
     };
-    let total: i64 = conn.query_row("SELECT COUNT(*) FROM list", [], |r| r.get(0))?;
+    let total: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM list WHERE ?1 OR archived_at IS NULL",
+        [include_archived],
+        |r| r.get(0),
+    )?;
     Ok(json!({
         "lists": rows.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
         "next_cursor": next_cursor,
@@ -194,7 +215,43 @@ pub fn update(
         id: current.id,
         name: new_name,
         instructions: new_instructions,
+        archived: current.archived,
     }))
+}
+
+/// Refuse to put new items into an archived list, where it would be hidden.
+pub fn ensure_active(list: &ListRow) -> Result<()> {
+    if list.archived {
+        return Err(ToolError::new(format!(
+            "List '{}' is archived. Use unarchive_list first.",
+            list.name
+        )));
+    }
+    Ok(())
+}
+
+/// Hide a list without losing anything, whatever state its items are in.
+/// Open items stay as they are, and still block whatever depends on them.
+/// Repeating it is a no-op.
+pub fn archive(conn: &mut Connection, list: &NameOrId) -> Result<Value> {
+    let current = find(conn, list)?;
+    set_archived(conn, current, true)
+}
+
+pub fn unarchive(conn: &mut Connection, list: &NameOrId) -> Result<Value> {
+    let current = find(conn, list)?;
+    set_archived(conn, current, false)
+}
+
+fn set_archived(conn: &Connection, list: ListRow, archived: bool) -> Result<Value> {
+    if list.archived != archived {
+        let value = if archived { NOW } else { "NULL" };
+        conn.execute(
+            &format!("UPDATE list SET archived_at = {value}, updated_at = {NOW} WHERE id = ?1"),
+            [list.id],
+        )?;
+    }
+    Ok(json!({"id": list.id, "name": list.name, "archived": archived}))
 }
 
 /// Items in `list_id` that block items in other lists: (blocker, blocked, blocked's list).
@@ -376,18 +433,18 @@ mod tests {
         conn.execute("UPDATE item SET status = 'done' WHERE id = ?1", [item])
             .unwrap();
 
-        let first = list(&conn, None, Some(2)).unwrap();
+        let first = list(&conn, None, Some(2), false).unwrap();
         assert_eq!(first["total_count"], 5);
         assert_eq!(first["lists"].as_array().unwrap().len(), 2);
         assert_eq!(first["lists"][0]["open_items"], 1);
         assert_eq!(first["lists"][0]["total_items"], 2);
         let c1 = first["next_cursor"].as_str().unwrap().to_string();
 
-        let second = list(&conn, Some(&c1), Some(2)).unwrap();
+        let second = list(&conn, Some(&c1), Some(2), false).unwrap();
         assert_eq!(second["lists"][0]["name"], "list3");
         let c2 = second["next_cursor"].as_str().unwrap().to_string();
 
-        let third = list(&conn, Some(&c2), Some(2)).unwrap();
+        let third = list(&conn, Some(&c2), Some(2), false).unwrap();
         assert_eq!(third["lists"].as_array().unwrap().len(), 1);
         assert!(third["next_cursor"].is_null());
     }
@@ -398,12 +455,12 @@ mod tests {
         for i in 1..=4 {
             create(&mut conn, &format!("l{i}"), None).unwrap();
         }
-        let first = list(&conn, None, Some(2)).unwrap();
+        let first = list(&conn, None, Some(2), false).unwrap();
         let cursor = first["next_cursor"].as_str().unwrap().to_string();
         // delete one already-seen list and add a new one before reading page two
         delete(&mut conn, &name("l1")).unwrap();
         create(&mut conn, "l5", None).unwrap();
-        let second = list(&conn, Some(&cursor), Some(10)).unwrap();
+        let second = list(&conn, Some(&cursor), Some(10), false).unwrap();
         let names: Vec<&str> = second["lists"]
             .as_array()
             .unwrap()
@@ -416,7 +473,7 @@ mod tests {
     #[test]
     fn bad_cursor_is_an_error() {
         let conn = open_in_memory().unwrap();
-        assert!(list(&conn, Some("garbage"), None).is_err());
+        assert!(list(&conn, Some("garbage"), None, false).is_err());
     }
 
     #[test]

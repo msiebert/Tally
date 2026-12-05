@@ -43,6 +43,7 @@ struct ListRow {
     instructions: Option<String>,
     created_at: String,
     updated_at: String,
+    archived_at: Option<String>,
     items: Vec<ItemRow>,
 }
 
@@ -91,16 +92,26 @@ fn snapshot(conn: &Connection) -> Result<Snapshot> {
         "SELECT id, title, notes, status, position, created_at, updated_at, due_date
            FROM item WHERE list_id = ?1 ORDER BY position, id",
     )?;
-    let mut list_stmt = conn
-        .prepare("SELECT id, name, instructions, created_at, updated_at FROM list ORDER BY id")?;
-    let list_heads: Vec<(i64, String, Option<String>, String, String)> = list_stmt
+    let mut list_stmt = conn.prepare(
+        "SELECT id, name, instructions, created_at, updated_at, archived_at
+           FROM list ORDER BY id",
+    )?;
+    type ListHead = (i64, String, Option<String>, String, String, Option<String>);
+    let list_heads: Vec<ListHead> = list_stmt
         .query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
         })?
         .collect::<rusqlite::Result<_>>()?;
 
     let mut lists = Vec::new();
-    for (id, name, instructions, created_at, updated_at) in list_heads {
+    for (id, name, instructions, created_at, updated_at, archived_at) in list_heads {
         let rows: Vec<RawItem> = item_stmt
             .query_map([id], |r| {
                 Ok((
@@ -144,6 +155,7 @@ fn snapshot(conn: &Connection) -> Result<Snapshot> {
             instructions,
             created_at,
             updated_at,
+            archived_at,
             items,
         });
     }
@@ -192,6 +204,7 @@ pub fn to_json(conn: &Connection) -> Result<Value> {
             opt(&mut m, "instructions", &l.instructions);
             m.insert("created_at".into(), json!(l.created_at));
             m.insert("updated_at".into(), json!(l.updated_at));
+            opt(&mut m, "archived_at", &l.archived_at);
             m.insert("items".into(), Value::Array(items));
             Value::Object(m)
         })
@@ -268,7 +281,12 @@ pub fn to_markdown(conn: &Connection) -> Result<String> {
         out.push_str("\n## Lists\n\n_No lists._\n");
     }
     for l in &snap.lists {
-        out.push_str(&format!("\n## {}\n\n", l.name));
+        let mark = if l.archived_at.is_some() {
+            " (archived)"
+        } else {
+            ""
+        };
+        out.push_str(&format!("\n## {}{mark}\n\n", l.name));
         if let Some(text) = &l.instructions {
             out.push_str("Instructions:\n\n");
             out.push_str(&quote(text, ""));

@@ -265,6 +265,7 @@ pub fn add(conn: &mut Connection, list: &NameOrId, items: &[NewItem]) -> Result<
         )));
     }
     let list = lists::find(conn, list)?;
+    lists::ensure_active(&list)?;
     let tx = conn.transaction()?;
     let mut ids = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
@@ -405,7 +406,14 @@ pub fn move_to(
 ) -> Result<Value> {
     let item = find(conn, id)?;
     let list_id = match to_list {
-        Some(l) => lists::find(conn, l)?.id,
+        Some(l) => {
+            let target = lists::find(conn, l)?;
+            // Reordering inside an archived list is harmless; moving into one is not.
+            if target.id != item.list_id {
+                lists::ensure_active(&target)?;
+            }
+            target.id
+        }
         None => item.list_id,
     };
     let placement = position.map_or(Placement::Bottom, Placement::from);

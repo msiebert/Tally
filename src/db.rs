@@ -10,6 +10,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/002_list_name_nocase.sql"),
     include_str!("../migrations/003_tag_name_nocase.sql"),
     include_str!("../migrations/004_item_due_date.sql"),
+    include_str!("../migrations/005_list_archived.sql"),
 ];
 
 /// `TALLY_DB` if set and non-empty, otherwise `~/.local/share/tally/tally.db`.

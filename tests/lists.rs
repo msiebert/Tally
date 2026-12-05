@@ -82,3 +82,58 @@ fn list_lists_paginates() {
     }
     assert_eq!(seen, ["list1", "list2", "list3", "list4", "list5"]);
 }
+
+#[test]
+fn archiving_hides_a_list_with_open_items_and_unarchiving_restores_it() {
+    let mut s = Session::start(&temp_db("list-archive"));
+    s.call("create_list", json!({"name": "Trip"})).json();
+    s.call("create_list", json!({"name": "Other"})).json();
+    s.call(
+        "add_items",
+        json!({"list": "Trip", "items": [{"title": "pack"}]}),
+    )
+    .json();
+
+    // archiving twice is harmless
+    for _ in 0..2 {
+        let v = s.call("archive_list", json!({"list": "Trip"})).json();
+        assert_eq!(v["archived"], true);
+    }
+
+    let active = s.call("list_lists", json!({})).json();
+    assert_eq!(active["total_count"], 1);
+    assert_eq!(active["lists"][0]["name"], "Other");
+    let all = s
+        .call("list_lists", json!({"include_archived": true}))
+        .json();
+    assert_eq!(all["total_count"], 2);
+    assert_eq!(all["lists"][0]["archived"], true);
+
+    assert_eq!(s.call("search_items", json!({})).json()["total_count"], 0);
+    let named = s.call("search_items", json!({"list": "Trip"})).json();
+    assert_eq!(named["total_count"], 1);
+    let got = s.call("get_list", json!({"list": "Trip"})).json();
+    assert_eq!(got["list"]["archived"], true);
+
+    // no new items can get into an archived list
+    s.call(
+        "add_items",
+        json!({"list": "Other", "items": [{"title": "x"}]}),
+    )
+    .json();
+    for (tool, args) in [
+        (
+            "add_items",
+            json!({"list": "Trip", "items": [{"title": "y"}]}),
+        ),
+        ("move_item", json!({"item": 2, "to_list": "Trip"})),
+    ] {
+        let err = s.call(tool, args);
+        assert!(err.error().contains("unarchive_list"), "{}", err.text);
+    }
+    let dup = s.call("create_list", json!({"name": "trip"}));
+    assert!(dup.error().contains("archived"), "{}", dup.text);
+
+    s.call("unarchive_list", json!({"list": "Trip"})).json();
+    assert_eq!(s.call("list_lists", json!({})).json()["total_count"], 2);
+}

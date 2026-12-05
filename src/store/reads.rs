@@ -245,6 +245,9 @@ pub fn get_list(conn: &Connection, list: &NameOrId, opts: &ReadOptions<'_>) -> R
     // list doesn't repeat them.
     let first_page = opts.cursor.is_none();
     let mut list_json = json!({"id": list.id, "name": list.name});
+    if list.archived {
+        list_json["archived"] = json!(true);
+    }
     if first_page
         && opts.include_instructions
         && let Some(text) = &list.instructions
@@ -278,7 +281,14 @@ pub fn search_items(
         Some(l) => Some(lists::find(conn, l)?.id),
         None => None,
     };
-    let q = filters(conn, list_id, text, opts, false)?;
+    let mut q = filters(conn, list_id, text, opts, false)?;
+    // Naming a list searches it even if archived.
+    if list_id.is_none() {
+        q.push(
+            "i.list_id IN (SELECT id FROM list WHERE archived_at IS NULL)",
+            [],
+        );
+    }
     let page = run(conn, q, Order::Recent, opts, true)?;
     let mut out = json!({
         "items": page.items,

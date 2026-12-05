@@ -25,7 +25,8 @@ For other MCP clients, register the command `tally` as a stdio MCP server. Set `
 5. **Dependencies.** `add_dependency` (item, blocked_by) makes an item wait for another, even across lists. `get_list` / `search_items` with `unblocked_only: true` returns only workable items. Cycles are rejected.
 6. **Progress.** `update_item` changes title, notes, `due_date` (empty string clears it), tags or status (`todo`, `doing`, `done`, `cancelled`). `complete_item` marks done; it warns, but does not refuse, if blockers are still open.
 7. **Find things.** `search_items` searches all lists by text, tag, status and list.
-8. **Move or delete.** `move_item` with `to_list` changes list; without it, repositions within the list. Deletes that would break a dependency are refused, and the error says what to remove first.
+8. **Archive lists.** `archive_list` hides a list, even with unfinished items, but keeps it (`list_lists` with `include_archived: true` shows it; `unarchive_list` restores it). `delete_list` removes it permanently.
+9. **Move or delete.** `move_item` with `to_list` changes list; without it, repositions within the list. Deletes that would break a dependency are refused, and the error says what to remove first.
 
 ## Conventions
 
@@ -37,7 +38,7 @@ For other MCP clients, register the command `tally` as a stdio MCP server. Set `
 
 ## All tools
 
-Lists: `create_list`, `list_lists`, `update_list`, `delete_list`.
+Lists: `create_list`, `list_lists`, `update_list`, `archive_list`, `unarchive_list`, `delete_list`.
 Tags: `create_tag`, `list_tags`, `update_tag`, `delete_tag`.
 Items: `add_items`, `update_item`, `complete_item`, `delete_item`, `move_item`, `reorder_item`.
 Dependencies: `add_dependency`, `remove_dependency`.

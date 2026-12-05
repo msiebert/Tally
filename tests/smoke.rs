@@ -16,6 +16,7 @@ fn server_initializes_and_lists_tools() {
         [
             "add_dependency",
             "add_items",
+            "archive_list",
             "complete_item",
             "create_list",
             "create_tag",
@@ -29,6 +30,7 @@ fn server_initializes_and_lists_tools() {
             "remove_dependency",
             "reorder_item",
             "search_items",
+            "unarchive_list",
             "update_item",
             "update_list",
             "update_tag",

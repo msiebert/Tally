@@ -29,6 +29,8 @@ Use reorder_item, or position (top, bottom, {after: id}) on add_items, move_item
 Dependencies: add_dependency makes an item wait for another, in any list. An item is blocked while any blocker is not done or cancelled. \
 Reads show blocked and open_blockers, and unblocked_only returns just the workable items. Completing a blocked item is allowed but warns.
 
+Old lists: archive_list hides one and keeps it; delete_list removes it for good.
+
 Pagination: reads return next_cursor (null on the last page) and total_count. Pass next_cursor back unchanged. limit defaults to 50, max 200.
 
 Deletes that would break links are refused, and the error says what is in the way: an item that blocks others or a list whose items block \
@@ -79,10 +81,15 @@ impl TallyServer {
     }
 
     #[tool(
-        description = "List all lists with their open and total item counts. Paginated: pass next_cursor to get the next page."
+        description = "List active lists with their open and total item counts; include_archived adds archived ones. Paginated: pass next_cursor to get the next page."
     )]
     fn list_lists(&self, Parameters(p): Parameters<ListLists>) -> CallToolResult {
-        reply(lists::list(&self.db(), p.cursor.as_deref(), p.limit))
+        reply(lists::list(
+            &self.db(),
+            p.cursor.as_deref(),
+            p.limit,
+            p.include_archived.unwrap_or(false),
+        ))
     }
 
     #[tool(
@@ -95,6 +102,19 @@ impl TallyServer {
             p.name.as_deref(),
             p.instructions.as_deref(),
         ))
+    }
+
+    #[tool(
+        description = "Archive a list: hidden from list_lists and from search_items across all lists, but kept. \
+                       Allowed with open items, which still block their dependents. Prefer this to delete_list unless the user wants it gone."
+    )]
+    fn archive_list(&self, Parameters(p): Parameters<ArchiveList>) -> CallToolResult {
+        reply(lists::archive(&mut self.db(), &p.list))
+    }
+
+    #[tool(description = "Bring an archived list back.")]
+    fn unarchive_list(&self, Parameters(p): Parameters<ArchiveList>) -> CallToolResult {
+        reply(lists::unarchive(&mut self.db(), &p.list))
     }
 
     #[tool(

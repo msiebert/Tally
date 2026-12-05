@@ -49,6 +49,11 @@ To check a real agent against it end to end, run `scripts/e2e-claude-code.sh`
 database, asks Claude to run a small launch-checklist workflow, and prints what
 ended up in the database.
 
+## Archiving lists
+
+`archive_list` hides a list, even one with unfinished items; `unarchive_list` brings it
+back. `delete_list` removes a list and its items permanently.
+
 ## Export
 
 Backups are manual. `tally export` writes every list, item, tag and dependency:

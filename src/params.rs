@@ -59,10 +59,18 @@ pub struct CreateList {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ListLists {
+    /// Also show archived lists (default false).
+    pub include_archived: Option<bool>,
     /// The next_cursor from the previous page. Omit for the first page.
     pub cursor: Option<String>,
     /// Page size (default 50, max 200).
     pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ArchiveList {
+    /// The list's name or numeric ID.
+    pub list: NameOrId,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
